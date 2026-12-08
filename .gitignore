@@ -1,0 +1,10 @@
+# LaTeX build intermediates
+*.aux
+*.log
+*.out
+*.toc
+*.xdv
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+.DS_Store

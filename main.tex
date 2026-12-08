@@ -1,0 +1,426 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\else
+\usepackage{fontspec}
+\setmainfont{lmroman10-regular.otf}[BoldFont=lmroman10-bold.otf,ItalicFont=lmroman10-italic.otf,BoldItalicFont=lmroman10-bolditalic.otf]
+\setsansfont{lmsans10-regular.otf}[BoldFont=lmsans10-bold.otf,ItalicFont=lmsans10-oblique.otf,BoldItalicFont=lmsans10-boldoblique.otf]
+\setmonofont{lmmono10-regular.otf}
+\fi
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage[margin=20mm,top=20mm,bottom=20mm,headheight=14pt]{geometry}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage[table]{xcolor}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage{graphicx,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,shapes.geometric}
+\usepackage{enumitem,titlesec,fancyhdr,needspace}
+\usepackage{hyperref}
+\usepackage{bookmark}
+\definecolor{ink}{HTML}{172B3A}
+\definecolor{blue}{HTML}{245A81}
+\definecolor{orange}{HTML}{A65D18}
+\definecolor{green}{HTML}{267568}
+\definecolor{muted}{HTML}{556471}
+\definecolor{pale}{HTML}{F1F5F7}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue,pdftitle={Uniswap v4 Indexing Engine},pdfauthor={Julien Bourseau}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{3em}
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.2}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlist{nosep,leftmargin=1.5em,topsep=3pt}
+\titleformat{\section}{\Large\sffamily\bfseries\color{ink}}{\thesection}{.65em}{}
+\titleformat{\subsection}{\large\sffamily\bfseries\color{blue}}{\thesubsection}{.6em}{}
+\titleformat{\subsubsection}{\normalsize\sffamily\bfseries}{\thesubsubsection}{.5em}{}
+\titlespacing*{\section}{0pt}{13pt}{7pt}
+\titlespacing*{\subsection}{0pt}{9pt}{4pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{muted}UNISWAP V4 / INDEXING ENGINE}
+\fancyhead[R]{\small\sffamily\color{muted}Julien Bourseau}
+\fancyfoot[L]{\footnotesize\color{muted}Design proposal · 8 December 2026}
+\fancyfoot[R]{\small\thepage}
+\renewcommand{\headrulewidth}{.3pt}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\indic}[1]{\mathbf{1}_{\{#1\}}}
+\newcommand{\note}[1]{\par\smallskip\noindent\colorbox{pale}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\small #1}}\par\smallskip}
+\newcommand{\src}[2]{\href{#1}{#2}}
+\tikzset{box/.style={draw=blue,fill=blue!5,rounded corners=2pt,align=center,font=\sffamily\small,inner sep=6pt},ours/.style={box,draw=orange,fill=orange!7},off/.style={box,draw=green,fill=green!6},arr/.style={-{Stealth[length=2mm]},line width=.65pt,draw=ink},obs/.style={arr,dashed,draw=muted},lab/.style={font=\sffamily\scriptsize,fill=white,inner sep=2pt,align=center}}
+\begin{document}
+\thispagestyle{empty}
+{\sffamily\small\color{blue}TECHNICAL CASE STUDY / MERKL}\par
+\vspace{12mm}
+{\sffamily\bfseries\color{ink}\fontsize{28}{32}\selectfont Uniswap v4\\Indexing Engine\par}
+\vspace{3mm}
+{\sffamily\Large\color{ink}Withdrawal Notice Campaign}\par
+\vspace{9mm}
+{\large Julien Bourseau}\par
+{\color{muted}8 December 2026 · Design proposal}\par
+\vspace{10mm}
+
+I propose a campaign that rewards LPs in an \textbf{ETH/USDC} pool for accepting a notice period before withdrawing liquidity. A hook enforces the delay on-chain, while our off-chain engine reconstructs positions and calculates rewards. LPs keep their trading fees and NFTs. Campaign rewards stop as soon as they request an exit.
+
+We could imagine a trading application as the creator of the campaign, who would have a reserve of liquidity or a market maker partner able to replace some of the departing liquidity. The campaign buys time to respond. It does not guarantee that positions will stay in range or that simultaneous withdrawals can be absorbed.
+
+\medskip
+\begin{tabularx}{\linewidth}{@{}P{.23\linewidth}Y@{}}
+\toprule
+\textbf{Scope} & One chain, a new ETH/USDC pool with static fees, our hook and one supported PositionManager. One campaign at a time.\\
+\textbf{Incentive} & Active, eligible liquidity that requires a full notice period before removal. Campaign rewards are funded separately from trading fees.\\
+\textbf{Deliverables} & Protocol overview, Prisma data model, reward formula, architecture and roadmap. The full Prisma file is provided separately.\\
+\bottomrule
+\end{tabularx}
+
+\vfill
+\clearpage
+\section{Uniswap v4}\label{sec:v4}
+
+V4 keeps v3's concentrated liquidity model. A position has a liquidity amount $L$ and a tick range. Outside that range, its $L$ remains unchanged, but its contribution to active liquidity becomes zero.
+
+\begin{tabularx}{\linewidth}{@{}P{.20\linewidth}Y@{}}
+\toprule
+\textbf{Change in V4} & \textbf{Implication}\\\midrule
+One PoolManager per deployment & Pools are stored as state within a shared contract, rather than as separate contracts.\\
+Flash accounting & Intermediate debts and credits are netted. Token transfers alone are insufficient to reconstruct swaps.\\
+Native ETH & Pools can use ETH without wrapping it into WETH.\\
+Hooks and dynamic fees & Two pools for the same pair can follow different economic rules.\\
+Position salt & A manager can maintain separate core positions with the same tick range.\\
+\bottomrule
+\end{tabularx}
+
+The engine must therefore track the events and rules of the specific pool. That pilot uses static fees and a withdrawal notice hook. Rewards are not based on volume or trading fees.
+
+\subsection{Pools, Positions and NFTs}
+
+The \code{PoolKey} contains the two currencies, the fee, tick spacing and hook address. Its hash gives the \code{PoolId}. The database also records the chain and PoolManager address to identify the pool unambiguously.
+
+Within a pool, a core position is identified by its core owner, its two ticks and its salt. With the standard PositionManager, that owner is \textbf{the PositionManager}, while Alice owns the NFT. The salt is the tokenId encoded as 32 bytes.
+
+For example, NFTs 42 and 43 can have the same tick range while referring to separate core positions because their salts differ. Transferring NFT 42 to Bob does not change the core position: only its NFT owner and future entitlements change.
+
+\subsection{Contracts and Services}
+
+\begin{center}
+\includegraphics[width=\linewidth]{contracts-and-services.png}
+\end{center}
+
+The PoolManager belongs to Uniswap \emph{core} and the
+PositionManager belongs to its \emph{periphery}. We reuse
+these contracts.
+
+We deploy two contracts: the \textbf{notice hook} and the
+\textbf{reward distributor}. The hook contains the internal
+registry of campaigns, commitments and deadlines. This
+registry is not a separate contract. The hook is attached
+when the pool is created and controls liquidity reductions.
+
+The reward distributor is deployed from an existing
+implementation, adapted where necessary. It holds the
+reward tokens, accepts authorized Merkle root updates
+and processes cumulative claims.
+
+\section{Campaign Rules}\label{sec:politique}
+
+The sponsor sets the total budget $B$, campaign period $[T_0,T_1)$, notice period $D$ and liquidity target $L_{\mathrm{target}}>0$. See more about liquidity target in Section~\ref{sec:formule}.
+
+These parameters and the supported manager remain fixed throughout the campaign.
+
+Participation is voluntary and commits \textbf{all liquidity in the NFT, including additions made while committed}. LPs can keep uncommitted liquidity in a separate NFT. This avoids managing several liquidity tranches and withdrawal deadlines within one position.
+
+\begin{tabularx}{\linewidth}{@{}P{.23\linewidth}Y Y@{}}
+\toprule
+\textbf{Position status} & \textbf{Campaign rewards} & \textbf{Liquidity}\\\midrule
+Free & None & Additions and withdrawals allowed.\\
+Committed & If active and eligible & Additions are committed and withdrawals are blocked.\\
+Notice pending & None from the exit request & Additions and withdrawals blocked.\\
+Notice completed & None & Full or partial withdrawals allowed. Release before adding again.\\
+Commitment expired & None & Additions and withdrawals allowed.\\
+\bottomrule
+\end{tabularx}
+
+For an exit request at time $t$, withdrawals become possible at $\min(t+D,H)$, where $H=T_1+D$. At $T_1$, rewards and new registrations stop, and at $H$, all commitments expire. An LP may therefore remain subject to the restriction for up to $D$ after rewards end. They retain the trading fees earned by their position.
+
+Cancelling an exit request before the notice expires and before $T_1$ restores the commitment without retroactive rewards. It clears the previous deadline: a subsequent exit request starts a new notice period.
+
+\begin{itemize}
+\item \textbf{NFT transfers:} the restriction follows the position. Accrued rewards remain with the previous owner, while future rewards go to the new owner.
+\item \textbf{Out-of-range positions:} the reward weight becomes zero, but the notice requirement still applies.
+\item \textbf{Successive campaigns:} a new campaign can start on the same pool after $H$, with renewed consent.
+\item \textbf{Vaults and ALMs:} the NFT owner receives the rewards and handles redistribution. Rebalances that remove committed L remain subject to the notice period.
+\end{itemize}
+
+The hook checks the commitment and deadline when liquidity is withdrawn, independently of the backend. The off-chain engine calculates reward entitlements. It does not authorize withdrawals.
+\Needspace{10\baselineskip}
+\subsection{Withdrawal Queues}
+
+This campaign does not redeem a staked asset for its underlying token or manage a shortage of redemption liquidity. It sets the earliest time at which committed liquidity can be removed from an AMM. The sponsor pays for advance notice, so it can arrange replacement liquidity before a withdrawal.
+
+Selling or transferring the NFT passes the exposure and the notice requirement to a new owner without removing L from the pool. A secondary market can therefore give the LP a way to sell their position without bypassing the service being rewarded. This is different from promising that every LP can exit immediately at a fixed price.
+\Needspace{6\baselineskip}
+\section{Reward Formula}\label{sec:formule}
+
+\begin{tabularx}{\linewidth}{@{}P{.27\linewidth}Y@{}}
+\toprule
+\textbf{Notation} & \textbf{Definition}\\\midrule
+$B$, $T_0$, $T_1$ & Budget in the reward token, campaign start and end.\\
+$L_i(t)$ & Liquidity of position $i$, in the pool's units of L.\\
+$k(t)$, $k_{l,i}$, $k_{u,i}$ & Current tick and position bounds, with the upper bound excluded.\\
+$w_i(t)$, $E(t)$ & Reward weight of $i$ and sum of eligible weights.\\
+$L_{\mathrm{target}}$ & Positive target, in the same units as $L_i$.\\
+$r_{\max}=B/(T_1-T_0)$ & Maximum reward rate per unit of time.\\
+\bottomrule
+\end{tabularx}
+
+During $[T_0,T_1)$, the chosen binary policy is:
+\begin{align}
+w_i(t)&=L_i(t)\,\indic{i\ \mathrm{committed}}\,\indic{k_{l,i}\leq k(t)<k_{u,i}}\,\indic{i\ \mathrm{eligible}},\\
+E(t)&=\sum_j w_j(t),\\
+\dot R_i(t)&=r_{\max}\frac{w_i(t)}{\max\!\left(L_{\mathrm{target}},E(t)\right)}.\label{eq:prime}
+\end{align}
+
+Eligibility checks the pool and supported manager. A position serving notice is no longer "committed" for the purposes of this formula. Outside the campaign period, the reward rate is zero.
+
+Rewards accrue \textbf{per interval}, using the liquidity, tick, commitment and owner at that time. For an address $u$, up to a cutoff $c\leq T_1$:
+\[
+R_u(c)=\int_{T_0}^{c}\sum_{i:\,owner_i(t)=u}\dot R_i(t)\,dt,
+\]
+where $owner_i(t)$ is the historical NFT owner. Rounding is applied once to each beneficiary's cumulative allocation, in the token's smallest unit, to avoid losing fractions at every interval.
+
+\subsection{Liquidity Target}
+
+\textbf{Below the target}, the reward per unit of L is fixed at $r_{\max}/L_{\mathrm{target}}$. With a target of 100 and a maximum rate of 1 USDC/min, Alice's $L=60$ earns 0.60 USDC/min, even if Bob, who contributes 20, requests an exit. Alice is not providing more liquidity, so her reward does not increase.
+
+\textbf{Above the target}, the maximum rate is shared in proportion to the weights. With Alice at 60 and Bob at 140, their rates become 0.30 and 0.70 USDC/min. The two cases give the same result at the target. With no participants, the payout is zero.
+
+The target caps the price paid per unit of L and prevents a tiny sole LP from capturing the entire reward rate. It is not a dollar TVL threshold. The budget is respected because:
+\[
+\sum_i\dot R_i(t)=r_{\max}\frac{E(t)}{\max(L_{\mathrm{target}},E(t))}\leq r_{\max}.
+\]
+Unused emissions are not redistributed later. After campaign closure, the sponsor recovers unallocated funds. Allocated but unclaimed rewards remain reserved.
+
+\Needspace{6\baselineskip}
+
+\section{Data Model}\label{sec:donnees}
+
+The full schema is kept in \code{annexes/schema.prisma} for inclusion in the GitHub repository. This report describes its responsibilities and main relationships.
+
+\begin{tabularx}{\linewidth}{@{}P{.19\linewidth}P{.40\linewidth}Y@{}}
+\toprule
+\textbf{Group} & \textbf{Models} & \textbf{Purpose}\\\midrule
+Sources & \code{ChainBlock}, \code{ChainLog}, \code{IndexerCheckpoint} & Provenance, chain branch and indexing coverage.\\
+Positions & \code{Pool}, \code{PoolPriceChange}, \code{Position}, \code{NftPosition}, \code{LiquidityChange}, \code{NftTransfer} & Prices, liquidity and owners over time.\\
+Commitments & \code{Campaign}, \code{CampaignPosition}, \code{CommitmentChange} & Policy, registration and notice periods.\\
+Rewards & \code{RewardRun}, \code{RewardAllocation}, \code{RewardPublication} & Calculations, cumulative entitlements and publications.\\
+\bottomrule
+\end{tabularx}
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[box,text width=2.85cm] (pool) at (0,0) {Pool};
+\node[box,text width=2.85cm] (pos) at (4.8,0) {Position};
+\node[box,text width=2.85cm] (nft) at (9.6,0) {NftPosition};
+\node[ours,text width=2.85cm] (camp) at (0,-1.7) {Campaign};
+\node[ours,text width=2.85cm] (cp) at (4.8,-1.7) {CampaignPosition};
+\node[ours,text width=2.85cm] (cc) at (9.6,-1.7) {CommitmentChange};
+\node[off,text width=2.85cm] (run) at (0,-3.4) {RewardRun};
+\node[off,text width=2.85cm] (alloc) at (4.8,-3.4) {RewardAllocation};
+\node[off,text width=2.85cm] (pub) at (9.6,-3.4) {RewardPublication};
+\draw[arr] (pool)--node[lab,above]{1 to 0..n}(pos);
+\draw[arr] (pos)--node[lab,above]{1 to 0..1}(nft);
+\draw[arr] (pool)--node[lab,left]{1 to 0..n}(camp);
+\draw[arr] (camp)--node[lab,above]{1 to 0..n}(cp);
+\draw[arr] (pos)--node[lab,right]{1 to 0..n}(cp);
+\draw[arr] (cp)--node[lab,above]{1 to 0..n}(cc);
+\draw[arr] (camp)--node[lab,left]{1 to 0..n}(run);
+\draw[arr] (run)--node[lab,above]{1 to 0..n}(alloc);
+\draw[arr] (run.south)--(0,-4.2)--node[lab,below]{1 to 0..1}(9.6,-4.2)--(pub.south);
+\node[font=\sffamily\scriptsize,align=left,text width=12.4cm,anchor=north west] at (-1.6,-4.8) {Simplified data model. Links to ChainLog / ChainBlock sources are omitted.};
+\end{tikzpicture}
+\end{center}
+
+\subsection{Identity and History}
+
+\textbf{Identity.} A \code{Pool} is unique by chain, PoolManager address and PoolId. A \code{Position} adds the core owner, tick bounds and salt within that pool. A \code{NftPosition} is unique by chain, PositionManager address and tokenId, with a one-to-one link to its core position for the supported manager. Other core positions in the tracked pool remain representable without a recognized NFT, but do not earn campaign rewards.
+
+\Needspace{5\baselineskip}
+\textbf{History.} Each recorded change references a \code{ChainLog}, which links to its \code{ChainBlock}. Events are ordered by block number, transaction index and log index. The block hash distinguishes competing branches. Current-state fields speed up reads, but historical data is needed to calculate past rewards. An unknown state is kept distinct from a known zero balance.
+
+\textbf{Coverage.} The checkpoint records progress for a specific set of contracts and events, decoder version and starting block. A position's last update may be much older than the checkpoint simply because that position has not changed.
+
+\Needspace{6\baselineskip}
+\subsection{Event Sources}
+
+\begin{tabularx}{\linewidth}{@{}P{.31\linewidth}Y@{}}
+\toprule
+\textbf{Data} & \textbf{Source}\\\midrule
+Pool configuration and initial price & PoolManager \code{Initialize}.\\
+Tick after a swap & PoolManager \code{Swap}.\\
+Position liquidity & PoolManager \code{ModifyLiquidity} deltas, applied exactly once.\\
+NFT owner & Uniswap's PositionManager \code{Transfer}, including mint and burn.\\
+Commitment and notice & Hook events for registration, exit requests, cancellations and release.\\
+Notice maturity and campaign end & Block timestamps, the withdrawal deadline, $T_1$ and $H$. No maturity event is required.\\
+\bottomrule
+\end{tabularx}
+
+The \code{sender} of a core event is not necessarily the reward beneficiary. A periphery event describing the same operation must not cause a liquidity delta to be counted twice. \code{Donate} and trading fees are distinct from campaign rewards. A donation does not directly increase L or its reward weight.
+
+\subsection{Historical Coverage}
+
+V1 indexes the pool's history from its \code{Initialize}
+block, inclusive, together with the relevant PositionManager
+and hook events. This reconstructs liquidity, NFT ownership
+and commitments before calculating rewards.
+
+A position created on Monday can commit on Friday without
+depositing again: the engine must know its existing liquidity
+and owner. Starting on Friday with an assumed zero state
+would be incorrect. Reward calculation is blocked if the
+required history is incomplete.
+
+\Needspace{18\baselineskip}
+\section{Architecture}\label{sec:architecture}
+
+An indexer records on-chain events in PostgreSQL through
+Prisma. A reward engine calculates cumulative allocations,
+and a publication service submits Merkle roots to the reward
+distributor. An API exposes positions, commitments and rewards.
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[box,text width=3.0cm] (rpc) at (0,0) {RPC blocks and logs};
+\node[off,text width=3.0cm] (ing) at (4.7,0) {Ordered ingestion\\reorg checks};
+\node[off,text width=3.0cm] (db) at (9.4,0) {PostgreSQL / Prisma\\History and current state};
+\node[off,text width=3.0cm] (calc) at (9.4,-1.7) {Reward calculation\\Replay from campaign start};
+\node[off,text width=3.0cm] (check) at (4.7,-1.7) {Validation\\Cumulative allocations};
+\node[off,text width=3.0cm] (pub) at (0,-1.7) {Publication service\\Submit to distributor};
+\draw[arr] (rpc)--(ing);\draw[arr] (ing)--(db);\draw[arr] (db)--(calc);\draw[arr] (calc)--(check);\draw[arr] (check)--(pub);
+\node[font=\sffamily\scriptsize,align=center,text width=12.5cm] at (4.7,-2.6) {The API reads indexed data and results. The publication service submits the reward root on-chain.};
+\end{tikzpicture}
+\end{center}
+
+\subsection{Indexing and Recovery}
+
+The indexer processes events in chain order. Source records,
+current-state projections and the checkpoint are committed
+in the same database transaction. After a crash, processing
+resumes from the checkpoint without applying events twice.
+Missing RPC data blocks the affected calculation.
+
+After a reorg, the indexer returns to the last
+common ancestor and rebuilds the affected state.
+
+\subsection{Reward Calculation}
+
+Each run recalculates cumulative rewards from $T_0$ using
+indexed history, without fetching that history again from RPC.
+Incremental computation could be an optimization.
+
+The end-of-block state applies until the next block's
+timestamp. Reward intervals are split at changes in liquidity,
+tick, ownership or commitment, and at campaign boundaries.
+
+Only periods with complete coverage
+and finalized blocks can be published. Each run records its
+configuration, formula version and cutoff block.
+
+\subsection{Publication}
+
+Before publication, the engine checks data consistency,
+coverage, the budget limit and available funding. Claims pay
+cumulative entitlements minus amounts already claimed.
+
+A Merkle proof establishes inclusion, not calculation
+correctness. V1 therefore relies on an authorized operator.
+Publishing the rules and calculation inputs allows independent
+recalculation. An open challenge mechanism remains a future
+extension.
+
+\Needspace{6\baselineskip}
+\section{Roadmap}\label{sec:roadmap}
+
+I would start with a short specification covering the service being rewarded, the invariants, the interfaces and the acceptance criteria. Implementation choices will likely change. Changes to withdrawal rights, beneficiaries, units or budget rules must be reviewed with the team.
+
+The first POC should take a few hours to one day after scoping. It focuses on the formula and the position timeline, with RPC access, the UI and publication mocked where useful. Its purpose is to test the idea and decide whether to continue, not to establish contract security.
+
+\begingroup\small
+\begin{longtable}{@{}P{.24\linewidth}P{.12\linewidth}P{.58\linewidth}@{}}
+\toprule
+\textbf{Stage} & \textbf{Effort (days)} & \textbf{Deliverable and acceptance criteria}\\\midrule
+\endfirsthead
+\toprule
+\textbf{Stage} & \textbf{Effort (days)} & \textbf{Deliverable and acceptance criteria}\\\midrule
+\endhead
+0. Specification & 0.5--1 & Agreed rules, interfaces and sample scenarios. The team can explain a reward allocation and why a withdrawal is rejected.\\
+1. Economic POC & 0.5--1 & Working formula and timeline with mocked external services. Demonstrate the Alice/Bob scenario, target behavior and notice period, then decide whether to proceed.\\
+2. Devnet integration & 2--3 & Local or forked Uniswap contracts, a minimal hook and real events. A withdrawal is rejected, then accepted after notice. The backend reconstructs the scenario. Publication can still be simulated.\\
+3. Historical indexing & 2--4 & Backfill, storage, mint/burn, transfers and hook events. Replay matches the reference result. Ambiguous NFT-to-core mappings block validation.\\
+4. Recovery & 2--4 & Inject service failures, reorgs and incomplete RPC responses. Events are not applied twice, recovery is consistent and calculations stop when coverage is incomplete.\\
+5. Testnet distribution & 1.5--3 & Deploy our distributor from an existing implementation
+and fund it with test tokens. Validate authorized root
+updates, Merkle proofs, cumulative claims without double
+payment, and recovery from an uncertain submission status.\\
+6. Load and staging & 2--4 & Representative and amplified history, resource limits, monitoring and restoration. Capacity is measured and lag remains visible. Public API traffic cannot trigger unlimited replay.\\
+7. Review preparation & 1.5--3 & Peer review, EVM scenarios, deployment and incident procedures, and an audit package. Each invariant has associated checks and documented limits.\\\midrule
+\textbf{Estimated total} & \textbf{12--23} & \textbf{Person-days, excluding an external audit and major fixes.}\\
+\bottomrule
+\end{longtable}
+\endgroup
+
+The estimates above mainly indicate how effort is distributed
+across stages, rather than predict delivery time. They depend
+on implementation choices and integration constraints.
+The initial implementation will likely be faster than these
+figures suggest, while debugging and unforeseen edge cases
+may account for much of the remaining effort or extend it.
+
+Once interfaces are agreed, contract work, indexing and reward calculation can progress in parallel, with shared scenarios used for integration checks. I would use coding agents for scaffolding, fixtures and tests while retaining responsibility for the specification and review of permissions, state transitions and economic outcomes. Expected test results must be derived independently of the implementation.
+
+Before using real funds, the system requires an independent
+security review, including both the notice hook and the
+reward distributor, followed by fixes and regression checks.
+Audit availability and any substantial changes should be
+estimated separately once the design is stable.
+\section{Limitations}\label{sec:limites}
+
+\begin{tabularx}{\linewidth}{@{}P{.29\linewidth}Y@{}}
+\toprule
+\textbf{Limitation} & \textbf{Implication}\\\midrule
+Out-of-range liquidity & Locked liquidity does not guarantee active depth. A score at the current tick also does not measure all the depth available for a large trade.\\
+Simultaneous exits & The delay gives the sponsor notice but does not guarantee that liquidity can be replaced.\\
+LP costs & Less flexibility and greater inventory risk. Some ALMs cannot accept this constraint.\\
+Price manipulation & End-of-block scoring can be influenced. The liquidity target does not establish resistance to MEV.\\
+Technical dependencies & A hook bug can affect withdrawals. A distributor bug can put reward funds at risk. An engine failure can delay
+rewards or produce incorrect allocations.\\
+\bottomrule
+\end{tabularx}
+
+The key question is whether the sponsor actually uses the notice period to maintain better liquidity. If not, a standard campaign would be simpler.
+\clearpage
+\appendix
+\section{Alternative Formulas}\label{app:alternatives}
+
+\begin{itemize}
+\item \textbf{Total liquidity-time allocation:} distribute the entire budget at the end. Simple, but the price paid for a past contribution then depends on future activity.
+\item \textbf{Declining rewards during notice:} reward the remaining notice period, for example linearly.
+\item \textbf{Nonlinear weighting:} place greater value on longer remaining notice periods, with an additional economic assumption to calibrate.
+\end{itemize}
+
+The binary version is retained for clarity: a full notice horizon earns rewards and an announced exit does not.
+
+\section{Future Work}\label{app:extensions}
+
+\begin{itemize}
+\item \textbf{Incremental calculation:} resume from the last validated run while producing the same result as a full recalculation.
+\item \textbf{ALMs:} distribute directly to depositors, or investigate rebalances that preserve the service being rewarded.
+\item \textbf{Open challenges:} allow time to challenge allocations before activation, with an explicit dispute resolution process.
+\item \textbf{External proposals:} allow a third party to submit a calculation when the operator is unavailable, subject to verification.
+\end{itemize}
+
+\end{document}
