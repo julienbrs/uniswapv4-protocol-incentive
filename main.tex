@@ -108,7 +108,7 @@ For example, NFTs 42 and 43 can have the same tick range while referring to sepa
 \subsection{Contracts and Services}
 
 \begin{center}
-\includegraphics[width=\linewidth]{contracts-and-services.png}
+\includegraphics[width=\linewidth]{annexes/contracts-and-services.png}
 \end{center}
 
 The PoolManager belongs to Uniswap \emph{core} and the
@@ -126,9 +126,9 @@ implementation, adapted where necessary. It holds the
 reward tokens, accepts authorized Merkle root updates
 and processes cumulative claims.
 
-\section{Campaign Rules}\label{sec:politique}
+\section{Campaign Rules}\label{sec:campaign-rules}
 
-The sponsor sets the total budget $B$, campaign period $[T_0,T_1)$, notice period $D$ and liquidity target $L_{\mathrm{target}}>0$. See more about liquidity target in Section~\ref{sec:formule}.
+The sponsor sets the total budget $B$, campaign period $[T_0,T_1)$, notice period $D$ and liquidity target $L_{\mathrm{target}}>0$. See more about liquidity target in Section~\ref{sec:reward-formula}.
 
 These parameters and the supported manager remain fixed throughout the campaign.
 
@@ -164,7 +164,7 @@ This campaign does not redeem a staked asset for its underlying token or manage 
 
 Selling or transferring the NFT passes the exposure and the notice requirement to a new owner without removing L from the pool. A secondary market can therefore give the LP a way to sell their position without bypassing the service being rewarded. This is different from promising that every LP can exit immediately at a fixed price.
 \Needspace{6\baselineskip}
-\section{Reward Formula}\label{sec:formule}
+\section{Reward Formula}\label{sec:reward-formula}
 
 \begin{tabularx}{\linewidth}{@{}P{.27\linewidth}Y@{}}
 \toprule
@@ -207,7 +207,7 @@ Unused emissions are not redistributed later. After campaign closure, the sponso
 
 \Needspace{6\baselineskip}
 
-\section{Data Model}\label{sec:donnees}
+\section{Data Model}\label{sec:data-model}
 
 The full schema is kept in \code{annexes/schema.prisma} for inclusion in the GitHub repository. This report describes its responsibilities and main relationships.
 
@@ -387,7 +387,7 @@ security review, including both the notice hook and the
 reward distributor, followed by fixes and regression checks.
 Audit availability and any substantial changes should be
 estimated separately once the design is stable.
-\section{Limitations}\label{sec:limites}
+\section{Limitations}\label{sec:limitations}
 
 \begin{tabularx}{\linewidth}{@{}P{.29\linewidth}Y@{}}
 \toprule

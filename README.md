@@ -9,7 +9,5 @@ This repository contains the design and data model. It does not contain an imple
 ## Files
 
 - [main.pdf](main.pdf): the report.
-- [main.tex](main.tex): the report's complete LaTeX source, including the TikZ diagrams.
-- [contracts-and-services.png](contracts-and-services.png): the contracts and services diagram.
-- [annexes/schema.prisma](annexes/schema.prisma): the PostgreSQL data model, using Prisma 7 syntax.
-- [annexes/contraintes.sql](annexes/contraintes.sql): additional PostgreSQL checks and a partial unique index that complement the Prisma model.
+- [main.tex](main.tex): the report's complete LaTeX source.
+- [annexes/schema.prisma](annexes/schema.prisma): the PostgreSQL data model.
