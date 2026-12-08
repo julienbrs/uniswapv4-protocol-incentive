@@ -1,0 +1,305 @@
+generator client {
+  provider = "prisma-client"
+  output   = "./generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum NftStatus {
+  UNKNOWN
+  LIVE
+  BURNED
+}
+
+// READY / EXPIRED are derived from time
+enum CommitmentMode {
+  FREE
+  COMMITTED
+  NOTICE
+}
+
+enum CommitmentAction {
+  ENGAGE
+  REQUEST_EXIT
+  CANCEL_EXIT
+  RELEASE
+}
+
+enum RunStatus {
+  BUILDING
+  VALIDATED
+  INVALIDATED
+  FAILED
+}
+
+enum PublicationStatus {
+  PREPARED
+  SUBMITTED
+  CONFIRMED
+  INVALIDATED
+}
+
+model ChainBlock {
+  id          BigInt  @id @default(autoincrement())
+  chainId     BigInt
+  number      BigInt
+  hash        String  @db.VarChar(66)
+  parentHash  String  @db.VarChar(66)
+  timestamp   BigInt
+  isCanonical Boolean @default(false)
+  isFinalized Boolean @default(false)
+
+  logs               ChainLog[]
+  checkpoints        IndexerCheckpoint[]
+  poolCaches         Pool[]              @relation("PoolCacheBlock")
+  positionCaches     Position[]          @relation("PositionCacheBlock")
+  firstSeenPositions Position[]          @relation("FirstObservedBlock")
+  nftCaches          NftPosition[]
+  commitmentCaches   CampaignPosition[]
+  rewardBoundaries   RewardRun[]
+
+  @@unique([chainId, hash])
+  @@index([chainId, number])
+}
+
+model ChainLog {
+  id               BigInt     @id @default(autoincrement())
+  blockId          BigInt
+  block            ChainBlock @relation(fields: [blockId], references: [id], onDelete: Restrict)
+  transactionHash  String     @db.VarChar(66)
+  transactionIndex Int
+  logIndex         Int // Log index within the block
+  emitterAddress   String     @db.VarChar(42)
+  topics           String[]
+  data             String     @db.Text
+
+  initializedPool  Pool?              @relation("PoolInitialization")
+  poolPriceChange  PoolPriceChange?
+  liquidityChange  LiquidityChange?
+  nftTransfer      NftTransfer?
+  configuration    Campaign?
+  commitmentChange CommitmentChange?
+  publication      RewardPublication?
+
+  @@unique([blockId, logIndex])
+  @@index([emitterAddress, blockId])
+  @@index([transactionHash])
+}
+
+model IndexerCheckpoint {
+  id              BigInt      @id @default(autoincrement())
+  chainId         BigInt
+  streamKey       String      @db.VarChar(160)
+  fromBlockNumber BigInt // Initialize block included
+  filterHash      String      @db.VarChar(66) 
+  decoderVersion  String      @db.VarChar(160)
+  lastBlockId     BigInt?
+  lastBlock       ChainBlock? @relation(fields: [lastBlockId], references: [id], onDelete: Restrict)
+  updatedAt       DateTime    @updatedAt @db.Timestamptz(3)
+
+  @@unique([chainId, streamKey])
+}
+
+model Pool {
+  id                 BigInt      @id @default(autoincrement())
+  chainId            BigInt
+  poolManagerAddress String      @db.VarChar(42)
+  poolId             String      @db.VarChar(66)
+  currency0Address   String      @db.VarChar(42)
+  currency1Address   String      @db.VarChar(42)
+  fee                Int // Value from the PoolKey
+  tickSpacing        Int
+  hookAddress        String      @db.VarChar(42)
+  initializeLogId    BigInt      @unique
+  initializeLog      ChainLog    @relation("PoolInitialization", fields: [initializeLogId], references: [id], onDelete: Restrict)
+  currentTick        Int?
+  lastUpdatedBlockId BigInt?
+  lastUpdatedBlock   ChainBlock? @relation("PoolCacheBlock", fields: [lastUpdatedBlockId], references: [id], onDelete: Restrict)
+
+  positions    Position[]
+  priceChanges PoolPriceChange[]
+  campaigns    Campaign[]
+
+  @@unique([chainId, poolManagerAddress, poolId], map: "pool_chain_manager_key")
+}
+
+// An Initialize or Swap event records a tick, even when L is unchanged
+model PoolPriceChange {
+  sourceLogId  BigInt   @id
+  sourceLog    ChainLog @relation(fields: [sourceLogId], references: [id], onDelete: Restrict)
+  poolDbId     BigInt
+  pool         Pool     @relation(fields: [poolDbId], references: [id], onDelete: Restrict)
+  tick         Int
+  sqrtPriceX96 Decimal  @db.Decimal(78, 0)
+
+  @@index([poolDbId, sourceLogId])
+}
+
+model Position {
+  id                   BigInt      @id @default(autoincrement())
+  poolDbId             BigInt
+  pool                 Pool        @relation(fields: [poolDbId], references: [id], onDelete: Restrict)
+  coreOwnerAddress     String      @db.VarChar(42) // Usually the PositionManager
+  tickLower            Int
+  tickUpper            Int
+  salt                 String      @db.VarChar(66)
+  currentLiquidity     Decimal?    @db.Decimal(78, 0)
+  firstObservedBlockId BigInt
+  firstObservedBlock   ChainBlock  @relation("FirstObservedBlock", fields: [firstObservedBlockId], references: [id], onDelete: Restrict)
+  lastUpdatedBlockId   BigInt?
+  lastUpdatedBlock     ChainBlock? @relation("PositionCacheBlock", fields: [lastUpdatedBlockId], references: [id], onDelete: Restrict)
+
+  nft               NftPosition?
+  liquidityChanges  LiquidityChange[]
+  campaignPositions CampaignPosition[]
+
+  @@unique([poolDbId, coreOwnerAddress, tickLower, tickUpper, salt], map: "position_core_identity")
+}
+
+// 1:1 adapter for NFTs from the supported standard PositionManager
+// A core position without an NFT can still be represented in Position
+model NftPosition {
+  id                  BigInt      @id @default(autoincrement())
+  positionId          BigInt      @unique
+  position            Position    @relation(fields: [positionId], references: [id], onDelete: Restrict)
+  chainId             BigInt
+  managerAddress      String      @db.VarChar(42)
+  tokenId             Decimal     @db.Decimal(78, 0)
+  currentOwnerAddress String?     @db.VarChar(42)
+  status              NftStatus   @default(UNKNOWN)
+  lastUpdatedBlockId  BigInt?
+  lastUpdatedBlock    ChainBlock? @relation(fields: [lastUpdatedBlockId], references: [id], onDelete: Restrict)
+
+  transfers NftTransfer[]
+
+  @@unique([chainId, managerAddress, tokenId], map: "nft_chain_manager_token")
+  @@index([chainId, currentOwnerAddress])
+}
+
+// Only decode ModifyLiquidity events emitted by the pool's PoolManager here
+model LiquidityChange {
+  sourceLogId    BigInt   @id
+  sourceLog      ChainLog @relation(fields: [sourceLogId], references: [id], onDelete: Restrict)
+  positionId     BigInt
+  position       Position @relation(fields: [positionId], references: [id], onDelete: Restrict)
+  liquidityDelta Decimal  @db.Decimal(78, 0) // Signed integer
+
+  @@index([positionId, sourceLogId])
+}
+
+model NftTransfer {
+  sourceLogId BigInt      @id
+  sourceLog   ChainLog    @relation(fields: [sourceLogId], references: [id], onDelete: Restrict)
+  nftId       BigInt
+  nft         NftPosition @relation(fields: [nftId], references: [id], onDelete: Restrict)
+  fromAddress String      @db.VarChar(42)
+  toAddress   String      @db.VarChar(42) 
+
+  @@index([nftId, sourceLogId])
+}
+
+model Campaign {
+  id                      BigInt   @id @default(autoincrement())
+  poolDbId                BigInt
+  pool                    Pool     @relation(fields: [poolDbId], references: [id], onDelete: Restrict)
+  campaignKey             String   @db.VarChar(66) 
+  configurationLogId      BigInt   @unique
+  configurationLog        ChainLog @relation(fields: [configurationLogId], references: [id], onDelete: Restrict)
+  supportedManagerAddress String   @db.VarChar(42)
+  rewardTokenAddress      String   @db.VarChar(42)
+  rewardTokenDecimals     Int
+  budgetRaw               Decimal  @db.Decimal(78, 0)
+  startTimestamp          BigInt
+  endTimestamp            BigInt
+  noticeSeconds           Int
+  targetLiquidity         Decimal  @db.Decimal(78, 0)
+  formulaVersion          String   @db.VarChar(80) // NOTICE_BINARY_V1.
+  configurationHash       String   @db.VarChar(66) // Parameters and conventions serialized unambiguously
+
+  positions CampaignPosition[]
+  runs      RewardRun[]
+
+  @@unique([poolDbId, campaignKey])
+}
+
+model CampaignPosition {
+  id                 BigInt          @id @default(autoincrement())
+  campaignId         BigInt
+  campaign           Campaign        @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  positionId         BigInt
+  position           Position        @relation(fields: [positionId], references: [id], onDelete: Restrict)
+  currentMode        CommitmentMode? // null during reconstruction or invalidation.
+  currentRevision    BigInt?
+  requestedAt        BigInt?
+  readyAt            BigInt?
+  lastUpdatedBlockId BigInt?
+  lastUpdatedBlock   ChainBlock?     @relation(fields: [lastUpdatedBlockId], references: [id], onDelete: Restrict)
+
+  changes CommitmentChange[]
+
+  @@unique([campaignId, positionId])
+}
+
+model CommitmentChange {
+  sourceLogId        BigInt           @id
+  sourceLog          ChainLog         @relation(fields: [sourceLogId], references: [id], onDelete: Restrict)
+  campaignPositionId BigInt
+  campaignPosition   CampaignPosition @relation(fields: [campaignPositionId], references: [id], onDelete: Restrict)
+  action             CommitmentAction
+  revision           BigInt
+  actorAddress       String           @db.VarChar(42)
+  liquidityObserved  Decimal          @db.Decimal(78, 0)
+  readyAt            BigInt?
+
+  @@index([campaignPositionId, sourceLogId])
+}
+
+model RewardRun {
+  id              BigInt     @id @default(autoincrement())
+  campaignId      BigInt
+  campaign        Campaign   @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  boundaryBlockId BigInt
+  boundaryBlock   ChainBlock @relation(fields: [boundaryBlockId], references: [id], onDelete: Restrict)
+  cutoffTimestamp BigInt 
+  engineVersion   String     @db.VarChar(160)
+  decoderVersion  String     @db.VarChar(160)
+  inputHash       String     @db.VarChar(66)
+  inputManifest   Json // Configuration, canonical branch, scanned range, versions and completeness checks.
+  status          RunStatus  @default(BUILDING)
+  allocatedRaw    Decimal?   @db.Decimal(78, 0)
+  unallocatedRaw  Decimal?   @db.Decimal(78, 0) 
+  checks          Json?
+  createdAt       DateTime   @default(now()) @db.Timestamptz(3)
+  validatedAt     DateTime?  @db.Timestamptz(3)
+
+  allocations RewardAllocation[]
+  publication RewardPublication?
+
+  @@unique([campaignId, boundaryBlockId, engineVersion, inputHash], map: "run_replay_identity")
+  @@index([campaignId, cutoffTimestamp])
+}
+
+model RewardAllocation {
+  runId            BigInt
+  run              RewardRun @relation(fields: [runId], references: [id], onDelete: Restrict)
+  recipientAddress String    @db.VarChar(42)
+  amountRaw        Decimal   @db.Decimal(78, 0)
+
+  @@id([runId, recipientAddress])
+}
+
+model RewardPublication {
+  id                 BigInt            @id @default(autoincrement())
+  runId              BigInt            @unique
+  run                RewardRun         @relation(fields: [runId], references: [id], onDelete: Restrict)
+  distributorAddress String            @db.VarChar(42)
+  merkleRoot         String            @db.VarChar(66)
+  artifactHash       String            @db.VarChar(66)
+  status             PublicationStatus @default(PREPARED)
+  submittedTxHash    String?           @db.VarChar(66)
+  confirmationLogId  BigInt?           @unique
+  confirmationLog    ChainLog?         @relation(fields: [confirmationLogId], references: [id], onDelete: Restrict)
+  createdAt          DateTime          @default(now()) @db.Timestamptz(3)
+}
